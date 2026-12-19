@@ -16,6 +16,10 @@ import {
   normalizeScriptSearchResults,
   normalizeScriptSources,
 } from '@/lib/source-script';
+import {
+  resolveTVBoxBridgeSites,
+  runTVBoxBridgeSearch,
+} from '@/lib/tvbox-bridge.server';
 import type { SearchResult } from '@/lib/types';
 import { yellowWords } from '@/lib/yellow';
 
@@ -147,11 +151,23 @@ export async function GET(request: NextRequest) {
         }
       }
 
+      // TVBox 桥接源：一个桥接 site 展开成一个本地源条目（tvbox:<siteKey>）。
+      // 桥接不可达时返回空数组，静默降级，不影响其它源。
+      const bridgeSites = privateOnly
+        ? []
+        : await resolveTVBoxBridgeSites(username, specialOnly).catch(
+            (error) => {
+              console.warn('[Search WS] 获取 TVBox 桥接站点失败:', error);
+              return [];
+            }
+          );
+
       const totalSourceCount =
         sortedApiSites.length +
         (hasOpenList ? 1 : 0) +
         embySourcesCount +
-        enabledScripts.length;
+        enabledScripts.length +
+        bridgeSites.length;
 
       // 发送开始事件
       const startEvent = `data: ${JSON.stringify({
@@ -648,8 +664,89 @@ export async function GET(request: NextRequest) {
         }
       });
 
+      const bridgePromises =
+        bridgeSites.length > 0
+          ? [
+              runTVBoxBridgeSearch({
+                sites: bridgeSites,
+                keyword: query,
+                onSource: ({ site, results, error }) => {
+                  let filteredResults = filterM3u8SourceResults(
+                    results,
+                    config.SiteConfig.M3u8Only === true
+                  );
+                  if (!config.SiteConfig.DisableYellowFilter) {
+                    filteredResults = filteredResults.filter((result) => {
+                      const typeName = result.type_name || '';
+                      return !yellowWords.some((word: string) =>
+                        typeName.includes(word)
+                      );
+                    });
+                  }
+                  filteredResults = filteredResults.map((result) => ({
+                    ...result,
+                    weight: result.weight ?? weightMap.get(result.source) ?? 0,
+                  }));
+
+                  completedSources++;
+
+                  if (!streamClosed) {
+                    const payload = error
+                      ? {
+                          type: 'source_error' as const,
+                          source: site.key,
+                          sourceName: site.name,
+                          error,
+                          timestamp: Date.now(),
+                        }
+                      : {
+                          type: 'source_result' as const,
+                          source: site.key,
+                          sourceName: site.name,
+                          results: filteredResults,
+                          timestamp: Date.now(),
+                        };
+                    if (
+                      !safeEnqueue(
+                        encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)
+                      )
+                    ) {
+                      streamClosed = true;
+                      return;
+                    }
+                  }
+
+                  if (filteredResults.length > 0) {
+                    allResults = mergeSearchResults(allResults, filteredResults);
+                  }
+
+                  if (completedSources === totalSourceCount && !streamClosed) {
+                    const completeEvent = `data: ${JSON.stringify({
+                      type: 'complete',
+                      totalResults: allResults.length,
+                      completedSources,
+                      timestamp: Date.now(),
+                    })}\n\n`;
+                    if (safeEnqueue(encoder.encode(completeEvent))) {
+                      streamClosed = true;
+                      try {
+                        controller.close();
+                      } catch (error) {
+                        console.warn('Failed to close controller:', error);
+                      }
+                    }
+                  }
+                },
+              }),
+            ]
+          : [];
+
       // 等待所有搜索完成
-      await Promise.allSettled([...searchPromises, ...scriptPromises]);
+      await Promise.allSettled([
+        ...searchPromises,
+        ...scriptPromises,
+        ...bridgePromises,
+      ]);
     },
 
     cancel() {

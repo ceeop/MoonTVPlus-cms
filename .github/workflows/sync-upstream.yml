@@ -28,7 +28,20 @@ jobs:
       - name: Merge upstream main
         if: github.event_name != 'push'
         run: |
-          git fetch --no-tags https://github.com/mtvpls/MoonTVPlus.git refs/heads/main
+          for attempt in 1 2 3 4; do
+            if git -c http.https://github.com/.extraheader= \
+                   -c http.connectTimeout=30 \
+                   -c http.lowSpeedLimit=1000 \
+                   -c http.lowSpeedTime=30 \
+                   fetch --no-tags https://github.com/mtvpls/MoonTVPlus.git refs/heads/main; then
+              break
+            fi
+            if [[ "$attempt" -eq 4 ]]; then
+              echo "::error::Failed to fetch upstream repository after 4 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
           if git merge-base --is-ancestor FETCH_HEAD HEAD; then
             echo 'Upstream main is already merged.'
             exit 0

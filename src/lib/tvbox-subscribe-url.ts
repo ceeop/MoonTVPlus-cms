@@ -5,6 +5,7 @@ export function buildTVBoxSubscribeUrl(
     adFilter?: boolean;
     yellowFilter?: boolean;
     cloudFilter?: boolean;
+    includeTVBox?: boolean;
   } = {}
 ) {
   const url = new URL('/api/tvbox/subscribe', origin);
@@ -12,5 +13,6 @@ export function buildTVBoxSubscribeUrl(
   url.searchParams.set('cloudFilter', String(options.cloudFilter !== false));
   if (options.adFilter) url.searchParams.set('adFilter', 'true');
   if (options.yellowFilter) url.searchParams.set('yellowFilter', 'true');
+  if (options.includeTVBox) url.searchParams.set('includeTVBox', 'true');
   return url.toString();
 }

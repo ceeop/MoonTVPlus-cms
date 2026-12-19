@@ -14,6 +14,8 @@ import { cloudFilterEnabled } from '@/lib/tvbox/cloud-filter';
 import { exportTVBoxSubscriptions } from '@/lib/tvbox/export';
 import { BUILTIN_TVBOX_SOURCES, tvboxSourceUrl } from '@/lib/tvbox/source-url';
 import { tvboxSettings } from '@/lib/tvbox/subscriptions';
+import { isTVBoxBridgeSource } from '@/lib/tvbox-bridge.shared';
+import { getTVBoxSubscriptionOriginalConfig } from '@/lib/tvbox-subscription.server';
 
 export const runtime = 'nodejs';
 
@@ -34,13 +36,54 @@ export async function GET(request: NextRequest) {
     const isGlobalToken = access.global;
     // authorizeTVBox rejects empty tokens before any subscription URLs are built.
     const subscribeToken = token as string;
+
     // 获取配置
     const config = await getConfig(true);
     const m3u8Only = config.SiteConfig?.M3u8Only === true;
+    const baseUrl = tvboxBaseUrl(request);
+    const responseHeaders = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    };
+    const bridgeOnly = searchParams.get('source') === 'bridge';
+
+    // 子仓不再携带多仓开关，避免 TVBox 反复读到多仓清单。
+    if (searchParams.get('includeTVBox') === 'true' && !bridgeOnly) {
+      const originalParams = new URLSearchParams(searchParams);
+      originalParams.delete('includeTVBox');
+      originalParams.delete('source');
+      const bridgeParams = new URLSearchParams(originalParams);
+      bridgeParams.set('source', 'bridge');
+      return NextResponse.json(
+        {
+          urls: [
+            {
+              name: config.SiteConfig?.SiteName || 'MoonTVPlus',
+              url: `${baseUrl}/api/tvbox/subscribe?${originalParams}`,
+            },
+            {
+              name: 'TVBox 桥接',
+              url: `${baseUrl}/api/tvbox/subscribe?${bridgeParams}`,
+            },
+          ],
+        },
+        { headers: responseHeaders }
+      );
+    }
+
+    if (bridgeOnly) {
+      const originalConfig = await getTVBoxSubscriptionOriginalConfig(
+        config,
+        username
+      );
+      return NextResponse.json(originalConfig, { headers: responseHeaders });
+    }
 
     // 获取视频源
     // 全局token返回所有源，用户token返回该用户有权限的源
-    const apiSites = await getAvailableApiSites(username);
+    const apiSites = (await getAvailableApiSites(username)).filter(
+      (site) => !isTVBoxBridgeSource(site.key)
+    );
 
     // 获取直播源
     const canAccessLive =
@@ -48,10 +91,11 @@ export async function GET(request: NextRequest) {
         ? true
         : await hasFeaturePermission(username, 'live');
     const liveConfig = canAccessLive
-      ? config.LiveConfig?.filter((live) => !live.disabled) || []
+      ? config.LiveConfig?.filter(
+          (live) =>
+            !live.disabled && !live.tvbox && !live.key.startsWith('tvbox-live:')
+        ) || []
       : [];
-
-    const baseUrl = tvboxBaseUrl(request);
 
     console.log(
       'TVBOX 订阅 baseUrl:',
@@ -234,10 +278,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json(tvboxSubscription, {
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-      },
+      headers: responseHeaders,
     });
   } catch (error) {
     if (error instanceof TVBoxAccessError)
