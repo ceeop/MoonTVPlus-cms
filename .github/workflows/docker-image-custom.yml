@@ -1,19 +1,17 @@
-name: Sync upstream and publish Docker image
+name: Publish custom Docker image
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17 */6 * * *'
   push:
     branches: [custom]
 
-concurrency: sync-upstream
+concurrency: publish-custom-docker
 
 jobs:
-  sync:
+  prepare:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       packages: read
     outputs:
       revision: ${{ steps.source.outputs.revision }}
@@ -23,45 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: custom
-          fetch-depth: 0
-
-      - name: Merge upstream main
-        if: github.event_name != 'push'
-        run: |
-          for attempt in 1 2 3 4; do
-            if git -c http.https://github.com/.extraheader= \
-                   -c http.connectTimeout=30 \
-                   -c http.lowSpeedLimit=1000 \
-                   -c http.lowSpeedTime=30 \
-                   fetch --no-tags https://github.com/mtvpls/MoonTVPlus.git refs/heads/main; then
-              break
-            fi
-            if [[ "$attempt" -eq 4 ]]; then
-              echo "::error::Failed to fetch upstream repository after 4 attempts."
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
-          if git merge-base --is-ancestor FETCH_HEAD HEAD; then
-            echo 'Upstream main is already merged.'
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Pause before committing, including when the merge could fast-forward.
-          git merge --no-ff --no-commit --no-edit FETCH_HEAD ||
-            git rev-parse --verify MERGE_HEAD >/dev/null
-          git restore --source=HEAD --staged --worktree -- .github/workflows
-          git diff --cached --exit-code HEAD -- .github/workflows
-          conflicts=$(git diff --name-only --diff-filter=U)
-          if [[ -n "$conflicts" ]]; then
-            echo "::error::Upstream merge has unresolved conflicts. Resolve them on custom before syncing."
-            printf '%s\n' "$conflicts"
-            exit 1
-          fi
-          git commit --no-edit
-          git push origin HEAD:refs/heads/custom
+          persist-credentials: false
 
       - name: Identify source revision
         id: source
@@ -88,8 +48,8 @@ jobs:
           fi
 
   build:
-    needs: sync
-    if: needs.sync.outputs.publish == 'true'
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
     strategy:
       matrix:
         include:
@@ -104,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.sync.outputs.revision }}
+          ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -123,8 +83,8 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ needs.sync.outputs.revision }}
-          outputs: type=image,name=${{ needs.sync.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.revision }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Save image digest
         env:
@@ -143,7 +103,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [sync, build]
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -163,8 +123,8 @@ jobs:
       - name: Publish multi-platform image
         working-directory: ${{ runner.temp }}/digests
         env:
-          IMAGE: ${{ needs.sync.outputs.image }}
-          REVISION: ${{ needs.sync.outputs.revision }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE:sha-$REVISION" \
