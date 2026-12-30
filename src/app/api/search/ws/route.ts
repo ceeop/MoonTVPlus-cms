@@ -36,6 +36,7 @@ export async function GET(request: NextRequest) {
   const query = searchParams.get('q');
   const specialOnly = searchParams.get('special') === '1';
   const privateOnly = searchParams.get('privateOnly') === '1';
+  const tvboxOnly = searchParams.get('tvboxOnly') === '1';
 
   if (!query) {
     return new Response(JSON.stringify({ error: '搜索关键词不能为空' }), {
@@ -73,7 +74,7 @@ export async function GET(request: NextRequest) {
       };
 
       // 先展示片库结果，再初始化和搜索各源；片库不计入在线源进度。
-      const localResults = privateOnly
+      const localResults = privateOnly || tvboxOnly
         ? []
         : await localCatalogSearch(username, query, specialOnly).catch(
             (error) => {
@@ -94,7 +95,7 @@ export async function GET(request: NextRequest) {
         return;
 
       const config = await getConfig(true);
-      const apiSites = privateOnly
+      const apiSites = privateOnly || tvboxOnly
         ? []
         : await getAvailableApiSites(username, specialOnly);
       const [hasOpenListPermission, hasEmbyPermission] = await Promise.all([
@@ -103,8 +104,8 @@ export async function GET(request: NextRequest) {
       ]);
       // 特殊源入口（/under）只搜影视源：私人影库（OpenList/Emby）不参与搜索。
       // 否则 0 个特殊源时也会去搜私人影库，既串味又要白等 20s 超时。
-      const canAccessOpenList = hasOpenListPermission && !specialOnly;
-      const canAccessEmby = hasEmbyPermission && !specialOnly;
+      const canAccessOpenList = hasOpenListPermission && !specialOnly && !tvboxOnly;
+      const canAccessEmby = hasEmbyPermission && !specialOnly && !tvboxOnly;
 
       // 创建权重映射表
       const weightMap = new Map<string, number>();
@@ -135,7 +136,7 @@ export async function GET(request: NextRequest) {
         config.EmbyConfig.Sources.length > 0 &&
         config.EmbyConfig.Sources.some((s) => s.enabled && s.ServerURL)
       );
-      const enabledScripts = privateOnly
+      const enabledScripts = privateOnly || tvboxOnly
         ? []
         : await listEnabledSourceScripts();
 

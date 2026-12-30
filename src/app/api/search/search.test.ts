@@ -7,6 +7,10 @@ import { localCatalogSearch } from '@/lib/catalog/service';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { listEnabledSourceScripts } from '@/lib/source-script';
+import {
+  resolveTVBoxBridgeSites,
+  runTVBoxBridgeSearch,
+} from '@/lib/tvbox-bridge.server';
 import type { SearchResult } from '@/lib/types';
 
 import { GET as search } from './route';
@@ -50,6 +54,11 @@ jest.mock('@/lib/emby-manager', () => ({
 }));
 jest.mock('@/lib/source-script', () => ({
   listEnabledSourceScripts: jest.fn(),
+}));
+
+jest.mock('@/lib/tvbox-bridge.server', () => ({
+  resolveTVBoxBridgeSites: jest.fn().mockResolvedValue([]),
+  runTVBoxBridgeSearch: jest.fn(),
 }));
 
 const sites = [
@@ -234,5 +243,25 @@ test.each([search, streamSearch])(
     expect(localCatalogSearch).toHaveBeenCalledWith('test-user', 'test', true);
     expect(getAvailableApiSites).toHaveBeenCalledWith('test-user', true);
     expect(searchFromApi).toHaveBeenCalledWith(sites[0], 'test', true, true);
+  }
+);
+
+test.each([search, streamSearch])(
+  'TVBox-only searches return bridge results without consulting the CMS catalog or other sources',
+  async (handler) => {
+    const site = { key: 'tvbox:a', name: 'TVBox A' };
+    (resolveTVBoxBridgeSites as jest.Mock).mockResolvedValueOnce([site]);
+    (runTVBoxBridgeSearch as jest.Mock).mockImplementationOnce(
+      async ({ onSource }) => onSource({ site, results: [item(site.key, '9')] })
+    );
+
+    const response = await handler(request('&tvboxOnly=1'));
+    const body = await response.text();
+    expect(body).toContain('"source":"tvbox:a"');
+    expect(body).toContain('"id":"9"');
+    expect(localCatalogSearch).not.toHaveBeenCalled();
+    expect(getAvailableApiSites).not.toHaveBeenCalled();
+    expect(searchFromApi).not.toHaveBeenCalled();
+    expect(listEnabledSourceScripts).not.toHaveBeenCalled();
   }
 );

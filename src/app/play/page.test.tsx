@@ -201,6 +201,17 @@ test('switches episodes manually and automatically without showing resume prompt
   rerender(<PlayPage />);
   expect(second).toHaveAttribute('aria-pressed', 'true');
 
+  // A stale ended event must not advance a video that has resumed.
+  act(() => {
+    mockPlayer.emit('video:ended');
+    jest.advanceTimersByTime(1100);
+  });
+  expect(mockPlayer.option.url).toBe(episodes[1]);
+
+  Object.defineProperty(mockPlayer.video, 'ended', {
+    configurable: true,
+    value: true,
+  });
   act(() => mockPlayer.emit('video:ended'));
   await waitFor(() => expect(mockPlayer.option.url).toBe(episodes[2]), {
     timeout: 2500,

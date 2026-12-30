@@ -221,3 +221,28 @@ test('opening a catalog result during loading saves even a single result for imm
   expect(cached.results).toHaveLength(1);
   expect(mockRouter.push).toHaveBeenCalled();
 });
+
+test('TVBox refresh keeps its search scope and a separate playback cache', async () => {
+  mockParams = new URLSearchParams('q=测试&tvboxOnly=1');
+  localStorage.setItem('fluidSearch', 'true');
+  localStorage.setItem('searchPrivateLibraryOnly', 'true');
+  const { stream } = await openSearch();
+  expect(stream.url).toContain('&tvboxOnly=1');
+  expect(stream.url).not.toContain('privateOnly');
+  act(() => {
+    stream.send({ type: 'source_result', results: [result('tvbox:a')] });
+    stream.send({ type: 'complete', completedSources: 1 });
+  });
+  const key = 'search_cache_测试_unified_tvbox';
+  await waitFor(() =>
+    expect(JSON.parse(sessionStorage.getItem(key) || 'null')).toMatchObject({
+      status: 'complete',
+      results: [result('tvbox:a')],
+    })
+  );
+  expect(sessionStorage.getItem('search_cache_测试_unified')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '强制刷新搜索结果' }));
+  await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
+  expect(MockEventSource.instances[1].url).toContain('&fresh=1&tvboxOnly=1');
+  expect(sessionStorage.getItem(key)).toBeNull();
+});
