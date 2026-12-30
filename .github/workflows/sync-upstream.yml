@@ -54,6 +54,12 @@ jobs:
             git rev-parse --verify MERGE_HEAD >/dev/null
           git restore --source=HEAD --staged --worktree -- .github/workflows
           git diff --cached --exit-code HEAD -- .github/workflows
+          conflicts=$(git diff --name-only --diff-filter=U)
+          if [[ -n "$conflicts" ]]; then
+            echo "::error::Upstream merge has unresolved conflicts. Resolve them on custom before syncing."
+            printf '%s\n' "$conflicts"
+            exit 1
+          fi
           git commit --no-edit
           git push origin HEAD:refs/heads/custom
 
